@@ -1,0 +1,58 @@
+name: CI-CD Monolith and Microservices
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-test-deliver:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: monolith, dir: monolith, port: 8080, path: /service/products }
+          - { name: frontend, dir: microservices/src/frontend, port: 8080, path: / }
+          - { name: products, dir: microservices/src/products, port: 8082, path: /api/products }
+          - { name: orders, dir: microservices/src/orders, port: 8081, path: /api/orders }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build React UI for monolith and microservices
+        working-directory: react-app
+        env:
+          CI: "false"
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Docker image
+        run: docker build -t app:test ${{ matrix.dir }}
+
+      - name: Test the running container
+        run: |
+          docker run -d --name app -p ${{ matrix.port }}:${{ matrix.port }} app:test
+          curl --fail --retry 10 --retry-delay 2 --retry-all-errors http://localhost:${{ matrix.port }}${{ matrix.path }}
+
+      - name: Show logs
+        if: always()
+        run: docker logs app || true
+
+      - name: Push image to GitHub Container Registry
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.name }}
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker tag app:test $IMAGE:latest
+          docker tag app:test $IMAGE:${GITHUB_SHA}
+          docker push $IMAGE:latest
+          docker push $IMAGE:${GITHUB_SHA}
